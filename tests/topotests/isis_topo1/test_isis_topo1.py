@@ -451,6 +451,37 @@ def _lsp_ids(level):
     return sorted(lsp["lsp"]["id"] for lsp in level.get("lsps", []))
 
 
+def _level_matches_database(router, level):
+    """
+    The LSPs shown for a level are the ones the whole database has for it.
+
+    The database can still change when this runs, for example when a
+    pseudonode LSP is created after a DIS election, so the two outputs are
+    compared again until they agree. Only the IDs are compared: the hold time,
+    and the sequence number and checksum of a refreshed LSP, change as well.
+    """
+    full = router.vtysh_cmd("show isis database json", isjson=True)
+    shown = router.vtysh_cmd(
+        "show isis database level-{} json".format(level), isjson=True
+    )
+
+    expected = []
+    for entry in full["areas"][0]["levels"]:
+        if entry.get("id") == level:
+            expected = _lsp_ids(entry)
+
+    actual = []
+    for entry in shown["areas"][0]["levels"]:
+        if entry.get("id") == level:
+            actual = _lsp_ids(entry)
+
+    if actual != expected:
+        return "{} level-{}: {} shown, {} in the database".format(
+            router.name, level, actual, expected
+        )
+    return None
+
+
 def test_isis_database_level():
     "Check that show isis database takes a level"
 
@@ -461,12 +492,6 @@ def test_isis_database_level():
 
     for rname, router in tgen.routers().items():
         logger.info("Checking router %s", rname)
-        full = router.vtysh_cmd("show isis database json", isjson=True)
-        full_lsps = {
-            level["id"]: _lsp_ids(level)
-            for level in full["areas"][0]["levels"]
-            if "id" in level
-        }
 
         for level in (1, 2):
             assertmsg = "Test show isis database level-{} failed in '{}'".format(
@@ -493,11 +518,9 @@ def test_isis_database_level():
             assert ids in ([], [level]), assertmsg
             assert len(levels) <= 1, assertmsg
 
-            # The LSPs shown for the level are the ones the whole database has.
-            # Only their IDs are compared: the hold time, and the sequence
-            # number and checksum of a refreshed LSP, change between the two.
-            if level in full_lsps:
-                assert _lsp_ids(levels[0]) == full_lsps[level], assertmsg
+            test_func = functools.partial(_level_matches_database, router, level)
+            _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+            assert result is None, "{}: {}".format(assertmsg, result)
 
 
 def test_isis_overload_on_startup():
